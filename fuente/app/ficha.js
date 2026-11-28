@@ -40,7 +40,7 @@ function resumenClaude(ced) {
   if (a0 && a0.antp) L.push(`Antecedentes personales: ${anon(a0.antp)}`);
   if (a0 && a0.antf) L.push(`Antecedentes familiares: ${anon(a0.antf)}`);
   const rx = D.filter((d) => d.type === "RX" && d.status !== "Anulada").sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 2);
-  rx.forEach((d) => L.push(`Receta del ${fmt(d.date)}: ${(d.data.meds || []).map((m) => [m.dci, m.conc, m.dosis, m.via, m.frec, m.dur].filter(Boolean).join(" ")).join("; ")}`));
+  rx.forEach((d) => L.push(`Receta del ${fmt(d.date)}: ${(d.data.meds || []).map((m) => [m.dci, m.conc, m.dosis, m.via, m.frec, m.dur, m.admin && "(" + m.admin + ")"].filter(Boolean).join(" ")).join("; ")}`));
   A.slice(0, 3).forEach((a, i) => {
     L.push("", `${i === 0 ? "ÚLTIMA ATENCIÓN" : "ATENCIÓN PREVIA"} (${fmt(a.fecha)})`);
     [["Motivo", a.motivo], ["Enfermedad actual", a.enf], ["Revisión por sistemas", a.rev], ["Examen físico", a.exf], ["Hallazgos / exámenes", a.hall], ["Plan", a.plan]].forEach(([k, v]) => { if (v) L.push(`${k}: ${anon(v)}`); });

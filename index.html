@@ -127,7 +127,8 @@ h3{font-size:15px;color:var(--navy);margin:10px 0 6px}
 @media (max-width:900px){.fgrid{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:560px){.mcharts{grid-template-columns:minmax(0,1fr)}.tl{margin-left:0;border-left:0}.tli{margin-left:0;flex-direction:column;gap:2px}.tld{width:auto;text-align:left;padding-top:0}.grid,.grid.g6{grid-template-columns:minmax(0,1fr)}.span2,.span3,.span4,.span5,.span6{grid-column:1/-1}.chks{grid-template-columns:minmax(0,1fr)}
   #meds thead{display:none}#meds tr{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px 0;border-bottom:1px solid var(--line)}#meds td{border:0;padding:0}#meds td.n{display:none}
-  #meds td:nth-child(2){grid-column:1/-1}
+  #meds td:nth-child(2){grid-column:1/-1}#meds tbody.med{display:block;border-bottom:1px solid var(--line);padding-bottom:6px}#meds tbody.med tr{border-bottom:0}#meds tbody.med tr.adm{padding-top:0}
+  #meds td[data-l]::before{content:attr(data-l);display:block;font-size:12px;font-weight:700;color:var(--grey);margin:0 0 2px}
   #fa > .row[style*="sticky"]{position:static!important;border-top:0}}
 
 /* ---------- printable documents ---------- */
@@ -182,7 +183,7 @@ table.d td b{color:#12263A}
 table.rxtb{width:100%;border-collapse:collapse}
 .rxtb th{text-align:left;font-size:7.2pt;color:#5B6B7A;font-weight:700;text-transform:uppercase;letter-spacing:.06em;padding:1.2mm 2mm;border-bottom:1.4px solid #12263A}
 .rxtb td{padding:1.6mm 2mm;border-bottom:1px solid #E3EAEC;font-size:9.4pt;vertical-align:top;line-height:1.25}
-.rxtb td.n{color:#0B7A72;font-weight:700}.rxtb .g{color:#5B6B7A}
+.rxtb td.n{color:#0B7A72;font-weight:700}.rxtb tr.ha td{border-bottom:0;padding-bottom:.3mm}.rxtb tr.adm td{padding-top:0;font-size:8.6pt;color:#34475A}.rxtb tr.adm small{font-size:6.2pt;font-weight:700;color:#0B7A72;letter-spacing:.08em;margin-right:1.2mm}.rxtb .g{color:#5B6B7A}
 .rxend{color:#5B6B7A;font-size:7.6pt;font-style:italic;margin-top:1.4mm}
 .rxbx{display:grid;grid-template-columns:1.6fr 1fr;gap:4mm;margin-top:3mm}
 .rxb{background:#F3F7F7;border-radius:7px;padding:2.2mm 3.5mm}.rxb.a{background:#FBEEEE}
@@ -3165,8 +3166,8 @@ V.receta = () => {
     <label>CIE-10<input name="cie" placeholder="Ej. J02.9"></label>
   </div></div>
   <div class="card"><h2>Medicamentos (nombre genérico)</h2>
-    <table class="t" id="meds"><thead><tr><th style="width:3%">#</th><th style="width:20%">Medicamento (DCI)</th><th>Concentración</th><th>Forma</th><th style="width:7%">Cant.</th><th>Dosis</th><th>Vía</th><th>Frecuencia</th><th>Duración</th><th></th></tr></thead><tbody></tbody></table>
-    <div class="row" style="margin-top:10px"><button type="button" class="btn s sm" id="addmed">+ Agregar medicamento</button><span class="hint">La cantidad se escribe en letras automáticamente.</span></div>
+    <table class="t" id="meds"><thead><tr><th style="width:3%">#</th><th style="width:20%">Medicamento (DCI)</th><th>Concentración</th><th>Forma farmacéutica</th><th style="width:7%">Cantidad</th><th>Dosis</th><th>Vía</th><th>Frecuencia</th><th>Duración</th><th></th></tr></thead></table>
+    <div class="row" style="margin-top:10px"><button type="button" class="btn s sm" id="addmed">+ Agregar medicamento</button><span class="hint">Cantidad = unidades que despacha la farmacia (cajas, frascos, ampollas); se escribe en letras automáticamente. «Cómo administrar» sale en la hoja del paciente, debajo de cada medicamento.</span></div>
   </div>
   <div class="card"><h2>Indicaciones para el paciente</h2><div class="grid">
     <label class="span2">Recomendaciones<textarea name="recom"></textarea></label>
@@ -3175,26 +3176,28 @@ V.receta = () => {
   </div></div>
   <div class="row"><button class="btn p">Emitir receta y ver documento</button><span class="hint">Al emitir se asigna el folio y se guarda en el registro.</span></div></form>`;
   const f = $("#f"); wirePatient(f);
-  const tb = $("#meds tbody");
+  const tb = $("#meds");
   const VIAS = ["Oral", "Sublingual", "Tópica", "Oftálmica", "Ótica", "Nasal", "Inhalatoria", "Intramuscular", "Intravenosa", "Subcutánea", "Rectal", "Vaginal"];
   const FORMAS = ["Tableta", "Cápsula", "Jarabe", "Suspensión", "Gotas", "Crema", "Ungüento", "Gel", "Solución inyectable", "Inhalador", "Óvulo", "Supositorio", "Sobre"];
   const addRow = () => {
-    const tr = document.createElement("tr");
-    tr.innerHTML = `<td class="n"></td><td><input data-k="dci"></td><td><input data-k="conc" placeholder="500 mg"></td>
-      <td><input data-k="forma" list="formas"></td><td><input data-k="cant" type="number" min="1" max="999"></td>
-      <td><input data-k="dosis" placeholder="1 tableta"></td><td><select data-k="via">${VIAS.map((v) => `<option>${v}</option>`).join("")}</select></td>
-      <td><input data-k="frec" placeholder="cada 8 horas"></td><td><input data-k="dur" placeholder="5 días"></td>
-      <td><button type="button" class="btn d sm" aria-label="Quitar">✕</button></td>`;
+    const tr = document.createElement("tbody"); tr.className = "med";
+    tr.innerHTML = `<tr><td class="n"></td><td data-l="Medicamento (nombre genérico)"><input data-k="dci" placeholder="Ej. Amoxicilina"></td><td data-l="Concentración"><input data-k="conc" placeholder="Ej. 500 mg"></td>
+      <td data-l="Forma farmacéutica"><input data-k="forma" list="formas" placeholder="Ej. Tableta"></td><td data-l="Cantidad a despachar"><input data-k="cant" type="number" min="1" max="999" placeholder="Ej. 21"></td>
+      <td data-l="Dosis (cada toma)"><input data-k="dosis" placeholder="Ej. 1 tableta"></td><td data-l="Vía"><select data-k="via"><option value="">Elegir vía…</option>${VIAS.map((v) => `<option>${v}</option>`).join("")}</select></td>
+      <td data-l="Frecuencia"><input data-k="frec" placeholder="Ej. Cada 8 horas"></td><td data-l="Duración"><input data-k="dur" placeholder="Ej. 7 días"></td>
+      <td><button type="button" class="btn d sm" aria-label="Quitar">✕</button></td></tr>
+      <tr class="adm"><td class="n"></td><td colspan="9" data-l="Cómo administrar (opcional)"><input data-k="admin" placeholder="Cómo administrar (opcional) · Ej. Diluir en 100 ml de cloruro de sodio 0,9 % y pasar en 30 minutos"></td></tr>`;
     $("button", tr).onclick = () => { tr.remove(); renum(); };
     tb.appendChild(tr); renum();
   };
-  const renum = () => $$("tr", tb).forEach((r, i) => ($(".n", r).textContent = i + 1));
+  const renum = () => $$("tbody.med", tb).forEach((r, i) => ($("td.n", r).textContent = i + 1));
   $("#main").insertAdjacentHTML("beforeend", `<datalist id="formas">${FORMAS.map((x) => `<option value="${x}">`).join("")}</datalist>`);
   $("#addmed").onclick = addRow; addRow(); addRow();
   f.onsubmit = (e) => {
     e.preventDefault();
-    const meds = $$("tr", tb).map((r) => Object.fromEntries($$("[data-k]", r).map((i) => [i.dataset.k, i.value.trim()]))).filter((m) => m.dci);
+    const meds = $$("tbody.med", tb).map((r) => Object.fromEntries($$("[data-k]", r).map((i) => [i.dataset.k, i.value.trim()]))).filter((m) => m.dci);
     if (!meds.length) return toast("Agrega al menos un medicamento.");
+    const sinVia = meds.filter((m) => !m.via).map((m) => m.dci); if (sinVia.length) return toast(`Falta elegir la vía de: ${sinVia.join(", ")}.`);
     const p = readPatient(f); if (!p.cedula || !p.nombre) return toast("Falta la cédula o el nombre del paciente.");
     meds.forEach((m) => (m.letras = m.cant ? letras(m.cant) : ""));
     const doc = { folio: nextFolio("RX"), type: "RX", date: f.fecha.value || today(), status: "Emitida", patient: p,
@@ -3485,7 +3488,7 @@ function renderRX(doc, mode) {
     const bottom = `<section>${head("Indicaciones", "Para el paciente · Cómo usar su medicación", hoja)}
       <div class="rxp">${kv("Paciente", p.nombre)}${kv("Fecha", fmt(doc.date))}</div>
       <table class="rxtb"><tr><th style="width:5%">#</th><th style="width:30%">Medicamento</th><th style="width:13%">Dosis</th><th style="width:13%">Vía</th><th style="width:27%">Frecuencia</th><th>Duración</th></tr>
-      ${meds.map((m, i) => `<tr><td class="n">${off + i + 1}</td><td><b>${esc(m.dci)}</b> <span class="g">${esc(m.conc)}</span></td><td>${esc(m.dosis)}</td><td>${esc(m.via)}</td><td>${esc(m.frec)}</td><td>${esc(m.dur)}</td></tr>`).join("")}</table>
+      ${meds.map((m, i) => `<tr${m.admin ? ' class="ha"' : ""}><td class="n">${off + i + 1}</td><td><b>${esc(m.dci)}</b> <span class="g">${esc(m.conc)}</span></td><td>${esc(m.dosis)}</td><td>${esc(m.via)}</td><td>${esc(m.frec)}</td><td>${esc(m.dur)}</td></tr>${m.admin ? `<tr class="adm"><td></td><td colspan="5"><small>CÓMO ADMINISTRAR</small> ${esc(m.admin)}</td></tr>` : ""}`).join("")}</table>
       ${last ? `${d.recom || d.alarma ? `<div class="rxbx" ${!d.recom || !d.alarma ? 'style="grid-template-columns:1fr"' : ""}>${d.recom ? `<div class="rxb"><small>RECOMENDACIONES</small><div>${esc(d.recom)}</div></div>` : ""}${d.alarma ? `<div class="rxb a"><small>ACUDA DE INMEDIATO SI PRESENTA</small><div>${esc(d.alarma)}</div></div>` : ""}</div>` : ""}
       <div class="rxc"><b>Próximo control:</b> ${d.control ? fmt(d.control) : "____ / ____ / ______"} &nbsp;·&nbsp; <span>Citas y dudas: WhatsApp ${esc(s.tel)}</span></div>` : ""}</section>`;
     return `<div class="page a4p rx"><div class="z rxw">${top}<div class="rxcut"><span>✂ CORTAR AQUÍ · PARA EL PACIENTE</span></div>${bottom}</div>${c.foot}</div>`;
@@ -3694,7 +3697,7 @@ function resumenClaude(ced) {
   if (a0 && a0.antp) L.push(`Antecedentes personales: ${anon(a0.antp)}`);
   if (a0 && a0.antf) L.push(`Antecedentes familiares: ${anon(a0.antf)}`);
   const rx = D.filter((d) => d.type === "RX" && d.status !== "Anulada").sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 2);
-  rx.forEach((d) => L.push(`Receta del ${fmt(d.date)}: ${(d.data.meds || []).map((m) => [m.dci, m.conc, m.dosis, m.via, m.frec, m.dur].filter(Boolean).join(" ")).join("; ")}`));
+  rx.forEach((d) => L.push(`Receta del ${fmt(d.date)}: ${(d.data.meds || []).map((m) => [m.dci, m.conc, m.dosis, m.via, m.frec, m.dur, m.admin && "(" + m.admin + ")"].filter(Boolean).join(" ")).join("; ")}`));
   A.slice(0, 3).forEach((a, i) => {
     L.push("", `${i === 0 ? "ÚLTIMA ATENCIÓN" : "ATENCIÓN PREVIA"} (${fmt(a.fecha)})`);
     [["Motivo", a.motivo], ["Enfermedad actual", a.enf], ["Revisión por sistemas", a.rev], ["Examen físico", a.exf], ["Hallazgos / exámenes", a.hall], ["Plan", a.plan]].forEach(([k, v]) => { if (v) L.push(`${k}: ${anon(v)}`); });
@@ -4157,8 +4160,8 @@ function exportExcel() {
   A.forEach((a) => a.dx.forEach((d) => dx.push([a.fecha, a.id, a.patient.cedula, a.patient.nombre, sx(a.patient), a.patient.nac ? n(edad(a.patient.nac, a.fecha)) : "", d.cie || "", d.d, d.t || "", sivePara(d.cie).map((e) => e.e).join(", ")])));
   const docs = [["Folio", "Fecha", "Tipo", "Estado", "Cédula", "Paciente", "Diagnóstico", "CIE-10", "Detalle"]]
     .concat(D.map((d) => [d.folio, d.date, d.type === "CM" ? d.data.tipo : TYPES[d.type], d.status, d.patient.cedula, d.patient.nombre, d.data.dx || "", d.data.cie || "", d.type === "RX" ? (d.data.meds || []).map((m) => `${m.dci} ${m.conc} x${m.cant}`).join("; ") : d.type === "OL" ? (d.data.ex || []).join("; ") : d.type === "IE" || (d.data.dias) ? (d.data.dias ? d.data.dias + " días de reposo" : "") : ""]));
-  const meds = [["Folio", "Fecha", "Cédula", "Paciente", "Medicamento (DCI)", "Concentración", "Forma", "Cantidad", "Dosis", "Vía", "Frecuencia", "Duración"]];
-  D.filter((d) => d.type === "RX" && d.status === "Emitida").forEach((d) => (d.data.meds || []).forEach((m) => meds.push([d.folio, d.date, d.patient.cedula, d.patient.nombre, m.dci, m.conc || "", m.forma || "", n(m.cant), m.dosis || "", m.via || "", m.frec || "", m.dur || ""])));
+  const meds = [["Folio", "Fecha", "Cédula", "Paciente", "Medicamento (DCI)", "Concentración", "Forma", "Cantidad", "Dosis", "Vía", "Frecuencia", "Duración", "Cómo administrar"]];
+  D.filter((d) => d.type === "RX" && d.status === "Emitida").forEach((d) => (d.data.meds || []).forEach((m) => meds.push([d.folio, d.date, d.patient.cedula, d.patient.nombre, m.dci, m.conc || "", m.forma || "", n(m.cant), m.dosis || "", m.via || "", m.frec || "", m.dur || "", m.admin || ""])));
   const med = [["Cédula", "Paciente", "Sexo", "Fecha nacimiento", "Fecha", "Edad (años)", "Peso kg", "Talla cm", "Perímetro cefálico cm", "Z peso/edad", "Z talla/edad", "Z IMC/edad"]];
   P.forEach((p) => (p.medidas || []).forEach((m) => { const s = p.sexo === "Masculino" ? "M" : "F", a = p.nac ? GR.ageY(p.nac, m.fecha) : null, w = n(m.peso), h = n(m.talla);
     med.push([p.cedula, p.nombre, sx(p), p.nac || "", m.fecha, a == null ? "" : Math.round(a * 100) / 100, w, h, n(m.pc), a == null ? "" : GR.z(s, "wfa", a, w) ?? "", a == null ? "" : GR.z(s, "lhfa", a, h) ?? "", a == null || !(w > 0 && h > 0) ? "" : GR.z(s, "bmi", a, w / Math.pow(h / 100, 2)) ?? ""]); }));
