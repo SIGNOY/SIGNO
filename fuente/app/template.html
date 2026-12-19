@@ -104,7 +104,7 @@ h3{font-size:15px;color:var(--navy);margin:10px 0 6px}
 .olx{column-gap:9mm;font-size:9.4pt}.olg{break-inside:avoid;margin-bottom:3mm}.olg b{display:block;color:#0B7A72;font-size:8.6pt;letter-spacing:.06em;text-transform:uppercase;border-bottom:1px solid #C9D6DA;margin-bottom:1mm}
 .olg ul{margin:0;padding-left:5mm}.olg li{line-height:1.45}
 .sendlg{position:fixed;inset:0;background:#12263A99;z-index:90;display:none;align-items:center;justify-content:center;padding:16px}
-.sdbox{background:#fff;border-radius:14px;padding:18px 20px;max-width:560px;width:100%;box-shadow:0 20px 60px #0005}.sdbox ol{padding-left:18px;margin:12px 0}.sdbox li{margin-bottom:12px}.sdbox label{margin:8px 0}
+.sdbox{background:#fff;border-radius:14px;padding:18px 20px;max-width:560px;width:100%;box-shadow:0 20px 60px #0005}.sdbox ol{padding-left:18px;margin:12px 0}.sdpdf{background:#dff3ef;border-radius:12px;padding:12px;margin:12px 0 0}.sdpdf .btn{width:100%;min-height:48px;font-size:16px}.sdpdf .hint{margin:8px 0 0}.sdbox li{margin-bottom:12px}.sdbox label{margin:8px 0}
 .fgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:0 18px}.fgrid p{margin:0 0 8px}
 .dxtags{display:flex;flex-wrap:wrap;gap:6px}.dxtags span{background:var(--soft);border-radius:8px;padding:4px 9px;font-size:13px}
 .mcharts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.mchart{width:100%;height:auto;background:#fafcfc;border:1px solid var(--line);border-radius:10px}
@@ -292,6 +292,7 @@ nav #lockbtn{border:1px solid #2c4a66}
 <div class="toast" id="toast"></div>
 
 <script>__QRLIB__</script>
+<script>__PDFLIB__</script>
 <script>var MSPDATA = __MSPDATA__;</script>
 <script>__MSPJS__</script>
 <script>
@@ -878,7 +879,7 @@ function wkWrap(pr) {
 }
 $("#sendwa").onclick = () => sendDialog("wa");
 $("#sendmail").onclick = () => sendDialog("mail");
-$("#doprint").onclick = () => {
+function printDoc() {
   if (PVMODE === "msp") {
     captureManual();
     $("#pagecss").textContent = "@page{margin:0}";
@@ -897,7 +898,9 @@ $("#doprint").onclick = () => {
   fitRx($("#print"), WEBKIT_PRINT ? "270mm" : "");
   const old = document.title; document.title = `${CUR.folio}_${CUR.patient.nombre.replace(/\s+/g, "_")}`;
   setTimeout(() => { window.print(); document.title = old; }, 150);
-};
+}
+// en iPhone/iPad la ventana de impresión no deja «Guardar como PDF» (y desde el ícono de inicio a veces ni se abre): se genera el PDF en la app
+$("#doprint").onclick = () => (IOS_PDF ? pdfDialog() : printDoc());
 
 __FICHAJS__
 __SENDJS__
