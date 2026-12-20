@@ -38,22 +38,39 @@ function conf(e) {
 }
 
 /* ---------- eventos de Telnyx ---------- */
+// Convierte el aviso de Telnyx (formato propio «message.*» o formato Meta «whatsapp.messages») en una lista simple
+function normalizar(body) {
+  const d = body.data || {}, p = d.payload || {}, et = String(d.event_type || ""), out = [];
+  if (et === "message.received" || et === "message.echo") {
+    out.push({ tipo: et === "message.echo" ? "eco" : "entrante", id: p.id,
+      de: dig(p.from?.phone_number || p.from), para: dig((Array.isArray(p.to) ? p.to[0]?.phone_number : p.to?.phone_number) || p.to), msg: p });
+    return out;
+  }
+  const v = p.value || p;
+  for (const m of v.messages || []) out.push({ tipo: "entrante", id: m.id || m.foreign_id, de: dig(m.from), msg: { body: m } });
+  for (const m of v.message_echoes || v.smb_message_echoes || []) out.push({ tipo: "eco", id: m.id || m.foreign_id, para: dig(m.to), msg: { body: m } });
+  if (/echo/i.test(et) && !out.length && v.to) out.push({ tipo: "eco", id: v.id, para: dig(v.to) });
+  return out;
+}
+
 async function evento(body, env) {
-  const d = body.data || {}, p = d.payload || {};
-  if (d.event_type !== "message.received" && d.event_type !== "message.echo") return;   // ignora avisos de entrega/lectura
-  if (p.id && (await env.KV.get(`visto:${p.id}`))) return;
-  if (p.id) await env.KV.put(`visto:${p.id}`, "1", { expirationTtl: 86400 });
-  const de = dig(p.from?.phone_number || p.from), para = dig((Array.isArray(p.to) ? p.to[0]?.phone_number : p.to?.phone_number) || p.to);
+  for (const ev of normalizar(body)) await unEvento(ev, env);
+}
+
+async function unEvento(ev, env) {
+  if (ev.id && (await env.KV.get(`visto:${ev.id}`))) return;
+  if (ev.id) await env.KV.put(`visto:${ev.id}`, "1", { expirationTtl: 86400 });
+  const de = ev.de, para = ev.para, p = ev.msg || {};
 
   // El Dr. escribió desde la app WhatsApp Business → toma la posta: el bot se retira de ese chat
-  if (d.event_type === "message.echo") {
+  if (ev.tipo === "eco") {
     if (!para) return;
     await env.KV.put(`dr:${para}`, "1", { expirationTtl: RETIRO });
     await quitarPend(para, env);
     await env.KV.delete(`bot:${para}`);
     return;
   }
-  if (d.event_type !== "message.received") return;
+  if (!de) return;
   const texto = textoDe(p); if (!texto) return;
 
   // Mensajes del número personal del Dr. al 096: órdenes para el bot
@@ -169,7 +186,7 @@ async function guardar(num, m, env) {
 function textoDe(p) {
   const b = p.body || {};
   const t = b.type || (p.text ? "text" : "");
-  if (t === "text") return b.text?.body || p.text || "";
+  if (t === "text") return b.text?.body || p.text?.body || (typeof p.text === "string" ? p.text : "");
   if (t === "location") { const l = b.location || {}; return `[Ubicación enviada] ${l.name || ""} ${l.address || ""} (https://maps.google.com/?q=${l.latitude},${l.longitude})`.trim(); }
   if (t === "interactive") return b.interactive?.button_reply?.title || b.interactive?.list_reply?.title || "";
   if (t === "button") return b.button?.text || "";
