@@ -42,13 +42,13 @@ function conf(e) {
 function normalizar(body) {
   const d = body.data || {}, p = d.payload || {}, et = String(d.event_type || ""), out = [];
   if (et === "message.received" || et === "message.echo") {
-    out.push({ tipo: et === "message.echo" ? "eco" : "entrante", id: p.id,
+    out.push({ tipo: et === "message.echo" ? "eco" : "entrante", id: p.foreign_id || p.wamid || p.id,
       de: dig(p.from?.phone_number || p.from), para: dig((Array.isArray(p.to) ? p.to[0]?.phone_number : p.to?.phone_number) || p.to), msg: p });
     return out;
   }
   const v = p.value || p;
-  for (const m of v.messages || []) out.push({ tipo: "entrante", id: m.id || m.foreign_id, de: dig(m.from), msg: { body: m } });
-  for (const m of v.message_echoes || v.smb_message_echoes || []) out.push({ tipo: "eco", id: m.id || m.foreign_id, para: dig(m.to), msg: { body: m } });
+  for (const m of v.messages || []) out.push({ tipo: "entrante", id: m.foreign_id || m.id, de: dig(m.from), msg: { body: m }, tarde: true });
+  for (const m of v.message_echoes || v.smb_message_echoes || []) out.push({ tipo: "eco", id: m.foreign_id || m.id, para: dig(m.to), msg: { body: m }, tarde: true });
   if (/echo/i.test(et) && !out.length && v.to) out.push({ tipo: "eco", id: v.id, para: dig(v.to) });
   return out;
 }
@@ -58,6 +58,8 @@ async function evento(body, env) {
 }
 
 async function unEvento(ev, env) {
+  // Telnyx puede avisar el mismo mensaje por dos vías; la segunda espera unos segundos y se descarta si ya se atendió
+  if (ev.tarde) await new Promise((r) => setTimeout(r, 4000));
   if (ev.id && (await env.KV.get(`visto:${ev.id}`))) return;
   if (ev.id) await env.KV.put(`visto:${ev.id}`, "1", { expirationTtl: 86400 });
   const de = ev.de, para = ev.para, p = ev.msg || {};
