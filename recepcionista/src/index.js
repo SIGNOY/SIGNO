@@ -34,7 +34,7 @@ export default {
 };
 
 function conf(e) {
-  return { DOCTOR_NUMBER: "593993794058", SIGNO_NUMBER: "593968418680", ESPERA_MIN: "3", MODEL: "claude-haiku-5-5", AVISO_TEMPLATE: "aviso_medico", ...e };
+  return { DOCTOR_NUMBER: "593993794058", SIGNO_NUMBER: "593968418680", ESPERA_MIN: "3", MODEL: "claude-haiku-5-5", AVISO_TEMPLATE: "aviso_medico", MESSAGING_PROFILE_ID: "4001a291-fd7f-4c63-a24e-483dae3bce41", ...e };
 }
 
 /* ---------- eventos de Telnyx ---------- */
@@ -160,13 +160,13 @@ async function telnyx(path, payload, env) {
   if (!res.ok) { console.error("telnyx", path, res.status, JSON.stringify(data)); await depurar("debug:err", `${new Date().toISOString()} telnyx ${path} ${res.status} ${JSON.stringify(data).slice(0, 600)}`, env); }
   return res.ok;
 }
-const enviar = (to, body, env) => telnyx("messages/whatsapp", { from: "+" + dig(env.SIGNO_NUMBER), to: "+" + dig(to), whatsapp_message: { type: "text", text: { body: body.slice(0, 4096) } } }, env);
+const enviar = (to, body, env) => telnyx("messages/whatsapp", { from: "+" + dig(env.SIGNO_NUMBER), messaging_profile_id: env.MESSAGING_PROFILE_ID, to: "+" + dig(to), whatsapp_message: { type: "text", text: { body: body.slice(0, 4096) } } }, env);
 
 // Aviso al número personal del Dr. (texto; si WhatsApp lo rechaza por estar fuera de 24 h, plantilla aprobada).
 // Con signos de alarma, además, una llamada que hace timbrar su celular.
 async function avisar(texto, env, alarma) {
   const ok = await enviar(env.DOCTOR_NUMBER, texto, env);
-  if (!ok && env.AVISO_TEMPLATE) await telnyx("messages/whatsapp", { from: "+" + dig(env.SIGNO_NUMBER), to: "+" + dig(env.DOCTOR_NUMBER),
+  if (!ok && env.AVISO_TEMPLATE) await telnyx("messages/whatsapp", { from: "+" + dig(env.SIGNO_NUMBER), messaging_profile_id: env.MESSAGING_PROFILE_ID, to: "+" + dig(env.DOCTOR_NUMBER),
     whatsapp_message: { type: "template", template: { name: env.AVISO_TEMPLATE, language: { code: "es" }, components: [{ type: "body", parameters: [{ type: "text", text: texto.replace(/\s*\n+\s*/g, " · ").slice(0, 1000) }] }] } } }, env);
   if (alarma && env.TELNYX_CONNECTION_ID && env.ALERTA_DESDE)
     await telnyx("calls", { connection_id: env.TELNYX_CONNECTION_ID, to: "+" + dig(env.DOCTOR_NUMBER), from: "+" + dig(env.ALERTA_DESDE), timeout_secs: 40, time_limit_secs: 30 }, env);
