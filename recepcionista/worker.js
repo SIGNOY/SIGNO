@@ -47,6 +47,9 @@ const HIST_MAX = 20;
 const HIST_TTL = 60 * 60 * 24 * 7;
 const RETIRO = 60 * 60 * 24;            // tras escribir el Dr., el bot no vuelve a ese chat en 24 h
 // frases que disparan la alerta inmediata (sin tildes, en minúsculas)
+// textos que la app WhatsApp Business envía sola (bienvenida/ausencia): no cuentan como que el Dr. tomó el chat
+const AUTO = /(somos signo \| medicina integral|tu salud, mas cerca|fuera de horario|en este momento no podemos|te responderemos)/;
+const sinTildes = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const ALARMA = /(no puede respirar|no puedo respirar|falta (el )?aire|ahog|dificultad para respirar|dolor (de|en el) pecho|desmay|inconscien|no responde|convuls|sangra(do)? (mucho|abundante)|se puso morad|labios morados|paro|infarto|derrame|no despierta)/;
 
 export default {
@@ -67,6 +70,7 @@ export default {
     ctx.waitUntil(depurar("debug:last", raw.slice(0, 1500), env));
     let body; try { body = JSON.parse(raw); } catch { return new Response("", { status: 200 }); }
     ctx.waitUntil(evento(body, env).catch((e) => console.error("error", e && e.stack || e)));
+    ctx.waitUntil(revisarPendientes(env).catch(() => 0));   // respaldo por si el reloj (cron) no corre
     return new Response("", { status: 200 });
   },
   // cada minuto: responde a los pacientes que llevan esperando más de ESPERA_MIN sin respuesta del Dr.
@@ -74,7 +78,7 @@ export default {
 };
 
 function conf(e) {
-  return { DOCTOR_NUMBER: "593993794058", SIGNO_NUMBER: "593968418680", ESPERA_MIN: "3", MODEL: "claude-haiku-5-5", AVISO_TEMPLATE: "aviso_medico", MESSAGING_PROFILE_ID: "4001a291-fd7f-4c63-a24e-483dae3bce41", ...e };
+  return { DOCTOR_NUMBER: "593993794058", SIGNO_NUMBER: "593968418680", ESPERA_MIN: "1", MODEL: "claude-haiku-5-5", AVISO_TEMPLATE: "aviso_medico", MESSAGING_PROFILE_ID: "4001a291-fd7f-4c63-a24e-483dae3bce41", ...e };
 }
 
 /* ---------- eventos de Telnyx ---------- */
@@ -83,11 +87,12 @@ function normalizar(body) {
   const d = body.data || {}, p = d.payload || {}, et = String(d.event_type || ""), out = [];
   if (et === "message.received" || et === "message.echo") {
     out.push({ tipo: et === "message.echo" ? "eco" : "entrante", id: p.foreign_id || p.wamid || p.id,
-      de: dig(p.from?.phone_number || p.from), para: dig((Array.isArray(p.to) ? p.to[0]?.phone_number : p.to?.phone_number) || p.to), msg: p });
+      de: dig(p.from?.phone_number || p.from), nombre: p.from?.name || p.contacts?.[0]?.profile?.name || "", para: dig((Array.isArray(p.to) ? p.to[0]?.phone_number : p.to?.phone_number) || p.to), msg: p });
     return out;
   }
   const v = p.value || p;
-  for (const m of v.messages || []) out.push({ tipo: "entrante", id: m.foreign_id || m.id, de: dig(m.from), msg: { body: m }, tarde: true });
+  const nombres = {}; for (const c of v.contacts || []) nombres[dig(c.wa_id)] = c.profile?.name || "";
+  for (const m of v.messages || []) out.push({ tipo: "entrante", id: m.foreign_id || m.id, de: dig(m.from), nombre: nombres[dig(m.from)], msg: { body: m }, tarde: true });
   for (const m of v.message_echoes || v.smb_message_echoes || []) out.push({ tipo: "eco", id: m.foreign_id || m.id, para: dig(m.to), msg: { body: m }, tarde: true });
   if (/echo/i.test(et) && !out.length && v.to) out.push({ tipo: "eco", id: v.id, para: dig(v.to) });
   return out;
@@ -107,6 +112,10 @@ async function unEvento(ev, env) {
   // El Dr. escribió desde la app WhatsApp Business → toma la posta: el bot se retira de ese chat
   if (ev.tipo === "eco") {
     if (!para) return;
+    const t = textoDe(p);
+    if (t && AUTO.test(sinTildes(t))) return;                                   // bienvenida/ausencia automática
+    const h = JSON.parse((await env.KV.get(`hist:${para}`)) || "[]");
+    if (t && h.some((x) => x.role === "assistant" && x.content.trim() === t.trim())) return;   // eco de lo que envió el propio bot
     await env.KV.put(`dr:${para}`, "1", { expirationTtl: RETIRO });
     await quitarPend(para, env);
     await env.KV.delete(`bot:${para}`);
@@ -121,7 +130,7 @@ async function unEvento(ev, env) {
   await guardar(de, { role: "user", content: texto }, env);
   if (await env.KV.get("apagado")) return;
   // palabras de alarma: alerta inmediata al Dr., sin esperar los minutos (aunque él ya atienda el chat)
-  if (ALARMA.test(texto.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()) && !(await env.KV.get(`alerta:${de}`))) {
+  if (ALARMA.test(sinTildes(texto)) && !(await env.KV.get(`alerta:${de}`))) {
     await env.KV.put(`alerta:${de}`, "1", { expirationTtl: 1800 });
     await avisar(`⚠️ POSIBLE ALARMA de +${de}:\n«${texto.slice(0, 300)}»\nRevisa el chat en WhatsApp Business.`, env, true);
   }
@@ -129,7 +138,12 @@ async function unEvento(ev, env) {
   if (await env.KV.get(`bot:${de}`)) return responder(de, env);        // el bot ya venía atendiendo: sigue
   // primer mensaje: se espera a que el Dr. conteste; si no, el cron responde
   const pend = JSON.parse((await env.KV.get("pendientes")) || "{}");
-  if (!pend[de]) { pend[de] = Date.now(); await env.KV.put("pendientes", JSON.stringify(pend)); }
+  if (!pend[de]) {
+    pend[de] = Date.now(); await env.KV.put("pendientes", JSON.stringify(pend));
+    // aviso inmediato al Dr.: nuevo paciente escribiendo
+    const quien = ev.nombre ? `${ev.nombre} (+${de})` : `+${de}`;
+    await avisar(`📩 Nuevo mensaje en Signo de ${quien}:\n«${texto.slice(0, 250)}»\nSi no respondes en ${env.ESPERA_MIN} min, el asistente lo atenderá.`, env, false);
+  }
 }
 
 async function revisarPendientes(env) {
