@@ -12,16 +12,25 @@ const ALARMA = /(no puede respirar|no puedo respirar|falta (el )?aire|ahog|dific
 export default {
   async fetch(req, env0, ctx) {
     const env = conf(env0);
-    if (req.method === "GET") return new Response("Signo recepcionista activa", { status: 200 });
+    if (req.method === "GET") {
+      const u = new URL(req.url);
+      if (env.WEBHOOK_KEY && u.searchParams.get("k") === env.WEBHOOK_KEY && u.searchParams.has("debug")) {
+        const out = { ultimos: JSON.parse((await env.KV.get("debug:last")) || "[]"), errores: JSON.parse((await env.KV.get("debug:err")) || "[]"), cron: await env.KV.get("debug:cron"), pendientes: await env.KV.get("pendientes") };
+        return new Response(JSON.stringify(out, null, 1), { headers: { "content-type": "application/json; charset=utf-8" } });
+      }
+      return new Response("Signo recepcionista activa", { status: 200 });
+    }
     if (req.method !== "POST") return new Response("", { status: 405 });
     const url = new URL(req.url);
     if (env.WEBHOOK_KEY && url.searchParams.get("k") !== env.WEBHOOK_KEY) return new Response("", { status: 401 });
-    let body; try { body = await req.json(); } catch { return new Response("", { status: 200 }); }
+    const raw = await req.text();
+    ctx.waitUntil(depurar("debug:last", raw.slice(0, 1500), env));
+    let body; try { body = JSON.parse(raw); } catch { return new Response("", { status: 200 }); }
     ctx.waitUntil(evento(body, env).catch((e) => console.error("error", e && e.stack || e)));
     return new Response("", { status: 200 });
   },
   // cada minuto: responde a los pacientes que llevan esperando más de ESPERA_MIN sin respuesta del Dr.
-  async scheduled(_ev, env0, ctx) { ctx.waitUntil(revisarPendientes(conf(env0))); },
+  async scheduled(_ev, env0, ctx) { const env = conf(env0); ctx.waitUntil(env.KV.get("debug:cron").then((v) => (!v || Date.now() - Number(v) > 600000) ? env.KV.put("debug:cron", String(Date.now()), { expirationTtl: 86400 }) : 0)); ctx.waitUntil(revisarPendientes(env)); },
 };
 
 function conf(e) {
@@ -89,7 +98,7 @@ async function responder(num, env, primera = false) {
   const ctxTxt = `\n\nDATOS DEL CHAT\n- Número del paciente: +${num}\n- Fecha y hora en Guayaquil: ${ahoraGye()}\n- ${primera ? "El médico no pudo responder a tiempo; tú atiendes ahora. Preséntate como el asistente de Signo." : "Continúas una conversación que ya estabas atendiendo."}`;
   let r;
   try { r = await claude(SYSTEM_PROMPT + ctxTxt, hist.slice(-HIST_MAX), env); }
-  catch (e) { console.error(e); return avisar(`⚠️ El asistente no pudo responder a +${num}. Revisa ese chat en WhatsApp Business.`, env, false); }
+  catch (e) { console.error(e); await depurar("debug:err", `${new Date().toISOString()} claude ${String(e).slice(0, 600)}`, env); return avisar(`⚠️ El asistente no pudo responder a +${num}. Revisa ese chat en WhatsApp Business.`, env, false); }
   if (await env.KV.get(`dr:${num}`)) return;                          // el Dr. contestó mientras la IA pensaba
   if (r.respuesta) { await enviar(num, r.respuesta, env); await guardar(num, { role: "assistant", content: r.respuesta }, env); }
   const ultimo = hist.filter((x) => x.role === "user").slice(-1)[0]?.content || "";
@@ -131,7 +140,7 @@ async function ordenesDr(t, env) {
 async function telnyx(path, payload, env) {
   const res = await fetch(`https://api.telnyx.com/v2/${path}`, { method: "POST", headers: { Authorization: `Bearer ${env.TELNYX_API_KEY}`, "content-type": "application/json" }, body: JSON.stringify(payload) });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) console.error("telnyx", path, res.status, JSON.stringify(data));
+  if (!res.ok) { console.error("telnyx", path, res.status, JSON.stringify(data)); await depurar("debug:err", `${new Date().toISOString()} telnyx ${path} ${res.status} ${JSON.stringify(data).slice(0, 600)}`, env); }
   return res.ok;
 }
 const enviar = (to, body, env) => telnyx("messages/whatsapp", { from: "+" + dig(env.SIGNO_NUMBER), to: "+" + dig(to), whatsapp_message: { type: "text", text: { body: body.slice(0, 4096) } } }, env);
@@ -149,6 +158,10 @@ async function avisar(texto, env, alarma) {
 }
 
 /* ---------- utilidades ---------- */
+// diagnóstico temporal: guarda los últimos 5 eventos/errores (se borran solos en 1 día)
+async function depurar(clave, txt, env) {
+  try { const a = JSON.parse((await env.KV.get(clave)) || "[]"); a.unshift(txt); await env.KV.put(clave, JSON.stringify(a.slice(0, 5)), { expirationTtl: 86400 }); } catch (e) {}
+}
 async function guardar(num, m, env) {
   const h = JSON.parse((await env.KV.get(`hist:${num}`)) || "[]"); h.push(m);
   await env.KV.put(`hist:${num}`, JSON.stringify(h.slice(-HIST_MAX)), { expirationTtl: HIST_TTL });
