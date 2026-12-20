@@ -31,6 +31,7 @@ function conf(e) {
 /* ---------- eventos de Telnyx ---------- */
 async function evento(body, env) {
   const d = body.data || {}, p = d.payload || {};
+  if (d.event_type !== "message.received" && d.event_type !== "message.echo") return;   // ignora avisos de entrega/lectura
   if (p.id && (await env.KV.get(`visto:${p.id}`))) return;
   if (p.id) await env.KV.put(`visto:${p.id}`, "1", { expirationTtl: 86400 });
   const de = dig(p.from?.phone_number || p.from), para = dig((Array.isArray(p.to) ? p.to[0]?.phone_number : p.to?.phone_number) || p.to);
@@ -39,7 +40,7 @@ async function evento(body, env) {
   if (d.event_type === "message.echo") {
     if (!para) return;
     await env.KV.put(`dr:${para}`, "1", { expirationTtl: RETIRO });
-    await env.KV.delete(`pend:${para}`);
+    await quitarPend(para, env);
     await env.KV.delete(`bot:${para}`);
     return;
   }
@@ -59,21 +60,27 @@ async function evento(body, env) {
   if (await env.KV.get(`dr:${de}`)) return;                           // el Dr. ya atiende este chat
   if (await env.KV.get(`bot:${de}`)) return responder(de, env);        // el bot ya venía atendiendo: sigue
   // primer mensaje: se espera a que el Dr. conteste; si no, el cron responde
-  if (!(await env.KV.get(`pend:${de}`))) await env.KV.put(`pend:${de}`, String(Date.now()), { expirationTtl: 86400 });
+  const pend = JSON.parse((await env.KV.get("pendientes")) || "{}");
+  if (!pend[de]) { pend[de] = Date.now(); await env.KV.put("pendientes", JSON.stringify(pend)); }
 }
 
 async function revisarPendientes(env) {
+  // una sola lectura por minuto (el plan gratuito de Cloudflare limita los «list» a 1.000 por día)
+  const raw = await env.KV.get("pendientes"); if (!raw || raw === "{}") return;
   if (await env.KV.get("apagado")) return;
-  const lim = Date.now() - Number(env.ESPERA_MIN) * 60000;
-  const l = await env.KV.list({ prefix: "pend:" });
-  for (const k of l.keys) {
-    const num = k.name.slice(5), t = Number(await env.KV.get(k.name));
-    if (!t || t > lim) continue;
-    await env.KV.delete(k.name);
+  const pend = JSON.parse(raw), lim = Date.now() - Number(env.ESPERA_MIN) * 60000;
+  const listos = Object.keys(pend).filter((n) => pend[n] <= lim); if (!listos.length) return;
+  for (const n of listos) delete pend[n];
+  await env.KV.put("pendientes", JSON.stringify(pend));
+  for (const num of listos) {
     if (await env.KV.get(`dr:${num}`)) continue;
     await env.KV.put(`bot:${num}`, "1", { expirationTtl: HIST_TTL });
     await responder(num, env, true);
   }
+}
+async function quitarPend(num, env) {
+  const pend = JSON.parse((await env.KV.get("pendientes")) || "{}");
+  if (pend[num]) { delete pend[num]; await env.KV.put("pendientes", JSON.stringify(pend)); }
 }
 
 /* ---------- respuesta con Claude ---------- */
