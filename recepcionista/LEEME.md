@@ -1,33 +1,22 @@
-# Recepcionista IA de Signo (WhatsApp)
+# Asistente IA de Signo (WhatsApp) — modo asistente
 
-Responde automáticamente a los pacientes que escriben al WhatsApp de Signo, toma sus datos, da el precio y avisa al Dr. Dumani en su número personal.
+El número de Signo (096 841 8680) sigue en la app WhatsApp Business del Dr. Dumani. El asistente solo ayuda:
 
-## Cómo funciona
-- Paciente escribe al número de Signo → Meta envía el mensaje a este programa (Cloudflare Worker) → Claude redacta la respuesta → se envía al paciente.
-- Cuando hace falta el médico (confirmar hora, síntomas de alarma, preguntas clínicas), llega un aviso al número personal del Dr.
-- El Dr. responde desde su número personal al número de Signo:
-  - `#1234 Llego a las 19:30` → se envía al paciente cuyo número termina en 1234.
-  - Sin código → va al último paciente que generó un aviso.
-  - `pausa #1234` / `activa #1234` → apaga o enciende el bot para ese paciente.
-- Si el Dr. contesta a mano desde WhatsApp Business, el bot se calla 12 h en ese chat.
-- Instrucciones, precios y tono: `src/prompt.js`.
+- **Si el Dr. no responde en 3 minutos**, el asistente atiende al paciente (datos, precio, ubicación) y le avisa al Dr. en su número personal.
+- **En cuanto el Dr. escribe en ese chat desde la app**, el asistente se retira de esa conversación por 24 h.
+- **Palabras de alarma** (falta de aire, dolor de pecho, desmayo, convulsión…): aviso inmediato y **llamada** al celular del Dr., aunque él ya esté atendiendo.
+- Desde su número personal, el Dr. puede escribir al 096: `apagar bot`, `encender bot`, `estado`.
+- Instrucciones, precios y tono: `src/prompt.js`. Minutos de espera: variable `ESPERA_MIN`.
 
-## Lo que se necesita
-1. App de Meta for Developers con el producto WhatsApp y el número de Signo conectado (coexistencia).
-2. Cuenta gratuita de Cloudflare (Workers + KV).
-3. Clave de la API de Claude (console.anthropic.com, se paga por uso).
-4. Plantilla de WhatsApp `aviso_medico` (categoría Utilidad), cuerpo: `Aviso de Signo: {{1}}`.
+## Piezas
+- **Telnyx** con **coexistencia** de WhatsApp (el número sigue en la app). Webhook: `https://signo-recepcionista.yassirjosue.workers.dev/?k=WEBHOOK_KEY`.
+- **Cloudflare Worker** `signo-recepcionista` + KV `signo-kv` + **Cron Trigger** cada minuto (`* * * * *`).
+- **Claude API** (Haiku 5.5).
 
-## Instalación
-```
-npm i -g wrangler
-wrangler login
-wrangler kv namespace create KV          # copiar el id en wrangler.toml
-wrangler secret put ANTHROPIC_API_KEY
-wrangler secret put WHATSAPP_TOKEN       # token permanente de usuario del sistema
-wrangler secret put PHONE_NUMBER_ID
-wrangler secret put VERIFY_TOKEN         # cualquier palabra secreta
-wrangler secret put APP_SECRET           # Meta: Configuración de la app > Básica
-wrangler deploy
-```
-En Meta: WhatsApp > Configuración > Webhook: URL = la dirección del Worker, token = VERIFY_TOKEN; suscribirse a `messages` y `smb_message_echoes`.
+## Variables (Cloudflare → Settings → Variables and secrets)
+Secretos (los pone el Dr.): `TELNYX_API_KEY`, `ANTHROPIC_API_KEY`, `WEBHOOK_KEY`.
+Opcionales: `TELNYX_CONNECTION_ID` y `ALERTA_DESDE` (número de voz de Telnyx para la llamada de alarma), `NTFY_TEMA` (alerta urgente por la app ntfy), `ESPERA_MIN` (por defecto 3).
+Plantilla de WhatsApp `aviso_medico` (Utilidad): `Aviso de Signo: {{1}}` — para avisos cuando el Dr. no ha escrito al 096 en 24 h.
+
+## Despliegue
+`worker.js` es el archivo único que se pega en el editor de Cloudflare (contiene `src/prompt.js` + `src/index.js`).

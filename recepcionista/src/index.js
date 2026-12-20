@@ -1,164 +1,161 @@
-// Recepcionista IA de Signo por WhatsApp (Cloudflare Worker).
-// Recibe los mensajes de WhatsApp (webhook de Meta), responde con Claude y avisa al médico en su número personal.
+// Recepcionista IA de Signo — modo ASISTENTE (Cloudflare Worker + Telnyx con coexistencia de WhatsApp).
+// El número sigue en la app WhatsApp Business del Dr. El bot solo responde si el Dr. no contesta a tiempo,
+// se retira en cuanto el Dr. escribe en ese chat, y siempre le avisa (y lo llama si hay signos de alarma).
 import { SYSTEM_PROMPT } from "./prompt.js";
 
-const HIST_MAX = 20;                 // mensajes de historial que recuerda por paciente
-const HIST_TTL = 60 * 60 * 24 * 7;   // la conversación se olvida tras 7 días sin mensajes
-const PAUSA_HUMANO = 60 * 60 * 12;   // si el médico escribe a mano desde el celular, el bot se calla 12 h en ese chat
+const HIST_MAX = 20;
+const HIST_TTL = 60 * 60 * 24 * 7;
+const RETIRO = 60 * 60 * 24;            // tras escribir el Dr., el bot no vuelve a ese chat en 24 h
+// frases que disparan la alerta inmediata (sin tildes, en minúsculas)
+const ALARMA = /(no puede respirar|no puedo respirar|falta (el )?aire|ahog|dificultad para respirar|dolor (de|en el) pecho|desmay|inconscien|no responde|convuls|sangra(do)? (mucho|abundante)|se puso morad|labios morados|paro|infarto|derrame|no despierta)/;
 
 export default {
   async fetch(req, env0, ctx) {
-    const env = { DOCTOR_NUMBER: "593993794058", AVISO_TEMPLATE: "aviso_medico", ...env0 };
-    const url = new URL(req.url);
-    // 1) Verificación del webhook (Meta la hace una sola vez al configurarlo)
-    if (req.method === "GET") {
-      if (url.searchParams.get("hub.mode") === "subscribe" && url.searchParams.get("hub.verify_token") === env.VERIFY_TOKEN)
-        return new Response(url.searchParams.get("hub.challenge") || "", { status: 200 });
-      return new Response("Signo recepcionista activa", { status: 200 });
-    }
+    const env = conf(env0);
+    if (req.method === "GET") return new Response("Signo recepcionista activa", { status: 200 });
     if (req.method !== "POST") return new Response("", { status: 405 });
-    // 2) Mensajes: se comprueba la firma de Meta y se responde 200 de inmediato; el trabajo sigue en segundo plano
-    const raw = await req.text();
-    if (env.APP_SECRET && !(await firmaValida(raw, req.headers.get("x-hub-signature-256"), env.APP_SECRET)))
-      return new Response("firma inválida", { status: 401 });
-    let body; try { body = JSON.parse(raw); } catch { return new Response("", { status: 200 }); }
-    ctx.waitUntil(procesar(body, env).catch((e) => console.error("error", e && e.stack || e)));
+    const url = new URL(req.url);
+    if (env.WEBHOOK_KEY && url.searchParams.get("k") !== env.WEBHOOK_KEY) return new Response("", { status: 401 });
+    let body; try { body = await req.json(); } catch { return new Response("", { status: 200 }); }
+    ctx.waitUntil(evento(body, env).catch((e) => console.error("error", e && e.stack || e)));
     return new Response("", { status: 200 });
   },
+  // cada minuto: responde a los pacientes que llevan esperando más de ESPERA_MIN sin respuesta del Dr.
+  async scheduled(_ev, env0, ctx) { ctx.waitUntil(revisarPendientes(conf(env0))); },
 };
 
-async function procesar(body, env) {
-  for (const entry of body.entry || []) {
-    for (const ch of entry.changes || []) {
-      const v = ch.value || {};
-      // El médico respondió a mano desde WhatsApp Business (coexistencia): pausar el bot en ese chat
-      if (ch.field === "smb_message_echoes") {
-        for (const m of v.message_echoes || []) if (m.to) await env.KV.put(`pausa:${m.to}`, "1", { expirationTtl: PAUSA_HUMANO });
-        continue;
-      }
-      if (ch.field !== "messages") continue;
-      for (const m of v.messages || []) {
-        if (await env.KV.get(`visto:${m.id}`)) continue;              // Meta a veces reenvía el mismo mensaje
-        await env.KV.put(`visto:${m.id}`, "1", { expirationTtl: 60 * 60 * 24 });
-        const nombre = (v.contacts || []).find((c) => c.wa_id === m.from)?.profile?.name || "";
-        if (soloDigitos(m.from) === soloDigitos(env.DOCTOR_NUMBER)) await deMedico(m, env);
-        else await dePaciente(m, nombre, env);
-      }
-    }
-  }
+function conf(e) {
+  return { DOCTOR_NUMBER: "593993794058", SIGNO_NUMBER: "593968418680", ESPERA_MIN: "3", MODEL: "claude-haiku-5-5", AVISO_TEMPLATE: "aviso_medico", ...e };
 }
 
-/* ---------- mensajes de pacientes ---------- */
-async function dePaciente(m, nombre, env) {
-  const de = m.from;
-  const texto = textoDe(m);
-  await marcarLeido(m.id, env);
-  if (await env.KV.get(`pausa:${de}`)) return;                    // el médico está atendiendo este chat
-  if (!texto) return enviarTexto(de, "Gracias 🙏 Por ahora solo puedo leer mensajes de texto y ubicaciones. ¿Me lo puedes escribir, por favor?", env);
+/* ---------- eventos de Telnyx ---------- */
+async function evento(body, env) {
+  const d = body.data || {}, p = d.payload || {};
+  if (p.id && (await env.KV.get(`visto:${p.id}`))) return;
+  if (p.id) await env.KV.put(`visto:${p.id}`, "1", { expirationTtl: 86400 });
+  const de = dig(p.from?.phone_number || p.from), para = dig((Array.isArray(p.to) ? p.to[0]?.phone_number : p.to?.phone_number) || p.to);
 
-  const hist = JSON.parse((await env.KV.get(`hist:${de}`)) || "[]");
-  hist.push({ role: "user", content: texto });
-  const contexto = `\n\nDATOS DEL CHAT\n- Número del paciente: +${de}\n- Nombre del perfil de WhatsApp: ${nombre || "(sin nombre)"}\n- Fecha y hora en Guayaquil: ${ahoraGye()}`;
-
-  let r;
-  try { r = await claude(SYSTEM_PROMPT + contexto, hist.slice(-HIST_MAX), env); }
-  catch (e) {
-    console.error("claude", e);
-    await avisarMedico(`No pude responder a +${de} (error de la IA). Último mensaje: «${texto.slice(0, 300)}». Atiéndelo tú, por favor.`, env);
+  // El Dr. escribió desde la app WhatsApp Business → toma la posta: el bot se retira de ese chat
+  if (d.event_type === "message.echo") {
+    if (!para) return;
+    await env.KV.put(`dr:${para}`, "1", { expirationTtl: RETIRO });
+    await env.KV.delete(`pend:${para}`);
+    await env.KV.delete(`bot:${para}`);
     return;
   }
-  if (r.respuesta) {
-    await enviarTexto(de, r.respuesta, env);
-    hist.push({ role: "assistant", content: r.respuesta });
+  if (d.event_type !== "message.received") return;
+  const texto = textoDe(p); if (!texto) return;
+
+  // Mensajes del número personal del Dr. al 096: órdenes para el bot
+  if (de === dig(env.DOCTOR_NUMBER)) return ordenesDr(texto, env);
+
+  await guardar(de, { role: "user", content: texto }, env);
+  if (await env.KV.get("apagado")) return;
+  // palabras de alarma: alerta inmediata al Dr., sin esperar los minutos (aunque él ya atienda el chat)
+  if (ALARMA.test(texto.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()) && !(await env.KV.get(`alerta:${de}`))) {
+    await env.KV.put(`alerta:${de}`, "1", { expirationTtl: 1800 });
+    await avisar(`⚠️ POSIBLE ALARMA de +${de}:\n«${texto.slice(0, 300)}»\nRevisa el chat en WhatsApp Business.`, env, true);
   }
-  await env.KV.put(`hist:${de}`, JSON.stringify(hist.slice(-HIST_MAX)), { expirationTtl: HIST_TTL });
+  if (await env.KV.get(`dr:${de}`)) return;                           // el Dr. ya atiende este chat
+  if (await env.KV.get(`bot:${de}`)) return responder(de, env);        // el bot ya venía atendiendo: sigue
+  // primer mensaje: se espera a que el Dr. conteste; si no, el cron responde
+  if (!(await env.KV.get(`pend:${de}`))) await env.KV.put(`pend:${de}`, String(Date.now()), { expirationTtl: 86400 });
+}
+
+async function revisarPendientes(env) {
+  if (await env.KV.get("apagado")) return;
+  const lim = Date.now() - Number(env.ESPERA_MIN) * 60000;
+  const l = await env.KV.list({ prefix: "pend:" });
+  for (const k of l.keys) {
+    const num = k.name.slice(5), t = Number(await env.KV.get(k.name));
+    if (!t || t > lim) continue;
+    await env.KV.delete(k.name);
+    if (await env.KV.get(`dr:${num}`)) continue;
+    await env.KV.put(`bot:${num}`, "1", { expirationTtl: HIST_TTL });
+    await responder(num, env, true);
+  }
+}
+
+/* ---------- respuesta con Claude ---------- */
+async function responder(num, env, primera = false) {
+  const hist = JSON.parse((await env.KV.get(`hist:${num}`)) || "[]");
+  const ctxTxt = `\n\nDATOS DEL CHAT\n- Número del paciente: +${num}\n- Fecha y hora en Guayaquil: ${ahoraGye()}\n- ${primera ? "El médico no pudo responder a tiempo; tú atiendes ahora. Preséntate como el asistente de Signo." : "Continúas una conversación que ya estabas atendiendo."}`;
+  let r;
+  try { r = await claude(SYSTEM_PROMPT + ctxTxt, hist.slice(-HIST_MAX), env); }
+  catch (e) { console.error(e); return avisar(`⚠️ El asistente no pudo responder a +${num}. Revisa ese chat en WhatsApp Business.`, env, false); }
+  if (await env.KV.get(`dr:${num}`)) return;                          // el Dr. contestó mientras la IA pensaba
+  if (r.respuesta) { await enviar(num, r.respuesta, env); await guardar(num, { role: "assistant", content: r.respuesta }, env); }
+  const ultimo = hist.filter((x) => x.role === "user").slice(-1)[0]?.content || "";
   if (r.aviso) {
-    await env.KV.put("ultimo", de, { expirationTtl: HIST_TTL });
-    await avisarMedico(`🔔 ${r.aviso}\n\nPaciente: +${de} (código #${de.slice(-4)})\nResponde aquí y se lo envío. Ej.: «#${de.slice(-4)} Llego a las 19:30»`, env);
+    let alarma = /^⚠️|ALARMA/i.test(r.aviso);
+    if (alarma && (await env.KV.get(`alerta:${num}`))) alarma = false;   // ya se le llamó por este chat hace poco
+    if (alarma) await env.KV.put(`alerta:${num}`, "1", { expirationTtl: 1800 });
+    await avisar(`🔔 ${r.aviso}\n\nPaciente: +${num}`, env, alarma);
   }
+  else if (primera) await avisar(`🤖 El asistente está atendiendo a +${num} porque no alcanzaste a responder.\nÚltimo mensaje: «${ultimo.slice(0, 200)}»\nSi contestas tú en WhatsApp Business, el asistente se retira.`, env, false);
 }
 
-/* ---------- mensajes del médico (desde su número personal al número de Signo) ----------
-   «#1234 texto»   envía el texto al paciente cuyo número termina en 1234
-   «texto»         envía el texto al último paciente que generó un aviso
-   «pausa #1234»   el bot deja de responder a ese paciente (12 h); «activa #1234» lo reactiva */
-async function deMedico(m, env) {
-  let t = (textoDe(m) || "").trim(); if (!t) return;
-  let cod = null;
-  const mc = t.match(/^(pausa|activa)?\s*#(\d{4})\s*/i);
-  if (mc) { cod = mc[2]; t = t.slice(mc[0].length).trim(); }
-  const pac = cod ? await buscarPorCodigo(cod, env) : await env.KV.get("ultimo");
-  if (!pac) return enviarTexto(env.DOCTOR_NUMBER, cod ? `No encontré un paciente reciente con código #${cod}.` : "No hay un paciente reciente al que enviarlo. Usa «#1234 mensaje».", env);
-  if (mc && /pausa/i.test(mc[1] || "")) { await env.KV.put(`pausa:${pac}`, "1", { expirationTtl: PAUSA_HUMANO }); return enviarTexto(env.DOCTOR_NUMBER, `⏸️ Bot en pausa 12 h para +${pac}.`, env); }
-  if (mc && /activa/i.test(mc[1] || "")) { await env.KV.delete(`pausa:${pac}`); return enviarTexto(env.DOCTOR_NUMBER, `▶️ Bot reactivado para +${pac}.`, env); }
-  if (!t) return;
-  const ok = await enviarTexto(pac, t, env);
-  const hist = JSON.parse((await env.KV.get(`hist:${pac}`)) || "[]");
-  hist.push({ role: "assistant", content: `[Mensaje del médico] ${t}` });
-  await env.KV.put(`hist:${pac}`, JSON.stringify(hist.slice(-HIST_MAX)), { expirationTtl: HIST_TTL });
-  await enviarTexto(env.DOCTOR_NUMBER, ok ? `✅ Enviado a +${pac}.` : `❌ No se pudo enviar a +${pac} (puede que hayan pasado más de 24 h desde su último mensaje).`, env);
-}
-
-async function buscarPorCodigo(cod, env) {
-  const l = await env.KV.list({ prefix: "hist:" });
-  const k = l.keys.map((x) => x.name.slice(5)).find((n) => n.endsWith(cod));
-  return k || null;
-}
-
-/* ---------- Claude ---------- */
 async function claude(system, messages, env) {
-  // la API exige que el historial empiece con el paciente y alterne turnos
   const msgs = [];
   for (const x of messages) { if (!msgs.length && x.role !== "user") continue; if (msgs.length && msgs[msgs.length - 1].role === x.role) msgs[msgs.length - 1].content += "\n" + x.content; else msgs.push({ ...x }); }
+  if (!msgs.length) return { respuesta: "", aviso: "" };
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: env.MODEL || "claude-haiku-5-5", max_tokens: 600, system, messages: msgs }),
+    body: JSON.stringify({ model: env.MODEL, max_tokens: 600, system, messages: msgs }),
   });
   if (!res.ok) throw new Error(`Claude ${res.status}: ${await res.text()}`);
-  const data = await res.json();
-  const out = (data.content || []).map((c) => c.text || "").join("").trim();
+  const out = ((await res.json()).content || []).map((c) => c.text || "").join("").trim();
   try { const j = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1)); return { respuesta: String(j.respuesta || ""), aviso: String(j.aviso || "") }; }
-  catch { return { respuesta: out, aviso: "" }; }                  // si no vino en JSON, se envía tal cual
+  catch { return { respuesta: out, aviso: "" }; }
 }
 
-/* ---------- WhatsApp Cloud API ---------- */
-const graph = (env) => `https://graph.facebook.com/${env.GRAPH_VERSION || "v23.0"}/${env.PHONE_NUMBER_ID}/messages`;
-async function wa(payload, env) {
-  const res = await fetch(graph(env), { method: "POST", headers: { Authorization: `Bearer ${env.WHATSAPP_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ messaging_product: "whatsapp", ...payload }) });
+/* ---------- órdenes del Dr. desde su número personal ----------
+   «apagar bot» / «encender bot»: apaga o enciende el asistente para todos.
+   «estado»: dice si está encendido y cuántos chats atiende. */
+async function ordenesDr(t, env) {
+  const s = t.trim().toLowerCase();
+  if (/apagar|desactivar/.test(s)) { await env.KV.put("apagado", "1"); return enviar(env.DOCTOR_NUMBER, "⏸️ Asistente apagado. No responderá a nadie hasta que escribas «encender bot».", env); }
+  if (/encender|activar/.test(s)) { await env.KV.delete("apagado"); return enviar(env.DOCTOR_NUMBER, "▶️ Asistente encendido.", env); }
+  if (/estado/.test(s)) { const n = (await env.KV.list({ prefix: "bot:" })).keys.length; return enviar(env.DOCTOR_NUMBER, `${(await env.KV.get("apagado")) ? "⏸️ Apagado" : "▶️ Encendido"} · atendiendo ${n} chat(s) · espera ${env.ESPERA_MIN} min antes de responder.`, env); }
+}
+
+/* ---------- Telnyx: mensajes y llamada de alerta ---------- */
+async function telnyx(path, payload, env) {
+  const res = await fetch(`https://api.telnyx.com/v2/${path}`, { method: "POST", headers: { Authorization: `Bearer ${env.TELNYX_API_KEY}`, "content-type": "application/json" }, body: JSON.stringify(payload) });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) console.error("whatsapp", res.status, JSON.stringify(data));
-  return { ok: res.ok, data };
+  if (!res.ok) console.error("telnyx", path, res.status, JSON.stringify(data));
+  return res.ok;
 }
-async function enviarTexto(to, body, env) { return (await wa({ to: soloDigitos(to), type: "text", text: { body: body.slice(0, 4096), preview_url: false } }, env)).ok; }
-async function marcarLeido(id, env) { await wa({ status: "read", message_id: id }, env); }
+const enviar = (to, body, env) => telnyx("messages/whatsapp", { from: "+" + dig(env.SIGNO_NUMBER), to: "+" + dig(to), whatsapp_message: { type: "text", text: { body: body.slice(0, 4096) } } }, env);
 
-// Aviso al médico: primero texto normal (gratis si escribió al número de Signo en las últimas 24 h);
-// si WhatsApp lo rechaza por estar fuera de esa ventana, se usa la plantilla aprobada «aviso_medico».
-async function avisarMedico(texto, env) {
-  const r = await wa({ to: soloDigitos(env.DOCTOR_NUMBER), type: "text", text: { body: texto.slice(0, 4096) } }, env);
-  if (r.ok) return;
-  if (!env.AVISO_TEMPLATE) return;
-  await wa({ to: soloDigitos(env.DOCTOR_NUMBER), type: "template", template: { name: env.AVISO_TEMPLATE, language: { code: env.AVISO_LANG || "es" },
-    components: [{ type: "body", parameters: [{ type: "text", text: texto.replace(/\s*\n+\s*/g, " · ").slice(0, 1000) }] }] } }, env);
+// Aviso al número personal del Dr. (texto; si WhatsApp lo rechaza por estar fuera de 24 h, plantilla aprobada).
+// Con signos de alarma, además, una llamada que hace timbrar su celular.
+async function avisar(texto, env, alarma) {
+  const ok = await enviar(env.DOCTOR_NUMBER, texto, env);
+  if (!ok && env.AVISO_TEMPLATE) await telnyx("messages/whatsapp", { from: "+" + dig(env.SIGNO_NUMBER), to: "+" + dig(env.DOCTOR_NUMBER),
+    whatsapp_message: { type: "template", template: { name: env.AVISO_TEMPLATE, language: { code: "es" }, components: [{ type: "body", parameters: [{ type: "text", text: texto.replace(/\s*\n+\s*/g, " · ").slice(0, 1000) }] }] } } }, env);
+  if (alarma && env.TELNYX_CONNECTION_ID && env.ALERTA_DESDE)
+    await telnyx("calls", { connection_id: env.TELNYX_CONNECTION_ID, to: "+" + dig(env.DOCTOR_NUMBER), from: "+" + dig(env.ALERTA_DESDE), timeout_secs: 40, time_limit_secs: 30 }, env);
+  if (alarma && env.NTFY_TEMA)                                          // opcional: notificación urgente por la app ntfy
+    await fetch(`https://ntfy.sh/${env.NTFY_TEMA}`, { method: "POST", headers: { Title: "ALARMA Signo", Priority: "urgent", Tags: "rotating_light" }, body: texto.slice(0, 500) }).catch(() => {});
 }
 
 /* ---------- utilidades ---------- */
-function textoDe(m) {
-  if (m.type === "text") return m.text?.body || "";
-  if (m.type === "location") { const l = m.location || {}; return `[Ubicación enviada] ${l.name || ""} ${l.address || ""} (https://maps.google.com/?q=${l.latitude},${l.longitude})`.trim(); }
-  if (m.type === "interactive") return m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || "";
-  if (m.type === "button") return m.button?.text || "";
-  if (m.type === "image" || m.type === "document") return m[m.type]?.caption ? `[Envió ${m.type === "image" ? "una imagen" : "un documento"}] ${m[m.type].caption}` : `[Envió ${m.type === "image" ? "una imagen" : "un documento"}]`;
-  if (m.type === "audio") return "[Envió una nota de voz que no puedo escuchar]";
+async function guardar(num, m, env) {
+  const h = JSON.parse((await env.KV.get(`hist:${num}`)) || "[]"); h.push(m);
+  await env.KV.put(`hist:${num}`, JSON.stringify(h.slice(-HIST_MAX)), { expirationTtl: HIST_TTL });
+}
+function textoDe(p) {
+  const b = p.body || {};
+  const t = b.type || (p.text ? "text" : "");
+  if (t === "text") return b.text?.body || p.text || "";
+  if (t === "location") { const l = b.location || {}; return `[Ubicación enviada] ${l.name || ""} ${l.address || ""} (https://maps.google.com/?q=${l.latitude},${l.longitude})`.trim(); }
+  if (t === "interactive") return b.interactive?.button_reply?.title || b.interactive?.list_reply?.title || "";
+  if (t === "button") return b.button?.text || "";
+  if (t === "image" || t === "document") return `[Envió ${t === "image" ? "una imagen" : "un documento"}]${b[t]?.caption ? " " + b[t].caption : ""}`;
+  if (t === "audio") return "[Envió una nota de voz que no puedo escuchar]";
   return "";
 }
-const soloDigitos = (s) => String(s || "").replace(/\D/g, "");
+const dig = (s) => String(s || "").replace(/\D/g, "");
 function ahoraGye() { return new Date().toLocaleString("es-EC", { timeZone: "America/Guayaquil", dateStyle: "full", timeStyle: "short" }); }
-async function firmaValida(raw, sig, secret) {
-  if (!sig || !sig.startsWith("sha256=")) return false;
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(raw)));
-  const hex = [...mac].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return hex === sig.slice(7);
-}
