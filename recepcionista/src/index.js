@@ -57,13 +57,15 @@ function conf(e) {
 function normalizar(body) {
   const d = body.data || {}, p = d.payload || {}, et = String(d.event_type || ""), out = [];
   // Telnyx manda cada mensaje entrante dos veces (formato propio y formato Meta). Se usa solo el de Meta, que trae el nombre.
+  if (/message\.(finalized|sent)/.test(et) && (p.errors || []).length) out.push({ tipo: "fallo", id: p.id, para: dig(p.to?.[0]?.phone_number), err: JSON.stringify(p.errors).slice(0, 300) });
   if (et === "message.received" || et === "message.echo") {
-    out.push({ tipo: et === "message.echo" ? "eco" : "entrante", id: p.foreign_id || p.wamid || p.id,
+    out.push({ tipo: et === "message.echo" ? "eco" : "entrante", id: p.body?.foreign_id || p.foreign_id || p.wamid || p.id,
       de: dig(p.from?.phone_number || p.from), nombre: p.from?.name || p.contacts?.[0]?.profile?.name || "", para: dig((Array.isArray(p.to) ? p.to[0]?.phone_number : p.to?.phone_number) || p.to), msg: p });
     return out;
   }
   const v = p.value || p;
   const nombres = {}; for (const c of v.contacts || []) nombres[dig(c.wa_id)] = c.profile?.name || "";
+  for (const st of v.statuses || []) if (st.status === "failed") out.push({ tipo: "fallo", id: st.id, para: dig(st.recipient_id), err: JSON.stringify(st.errors || []).slice(0, 300) });
   for (const m of v.messages || []) out.push({ tipo: "entrante", id: m.foreign_id || m.id, de: dig(m.from), nombre: nombres[dig(m.from)], msg: { body: m }, tarde: true });
   for (const m of v.message_echoes || v.smb_message_echoes || []) out.push({ tipo: "eco", id: m.foreign_id || m.id, para: dig(m.to), msg: { body: m }, tarde: true });
   if (/echo/i.test(et) && !out.length && v.to) out.push({ tipo: "eco", id: v.id, para: dig(v.to) });
@@ -78,6 +80,7 @@ async function unEvento(ev, env) {
   await depurar("debug:res", `${new Date().toISOString().slice(11, 19)} ${ev.tipo} de=${ev.de || ""} para=${ev.para || ""} id=${String(ev.id || "").slice(-8)} «${textoDe(ev.msg || {}).slice(0, 30)}»`, env, 20);
   // Telnyx puede avisar el mismo mensaje por dos vías; la segunda espera unos segundos y se descarta si ya se atendió
   if (ev.tarde) await new Promise((r) => setTimeout(r, 4000));
+  if (ev.tipo === "fallo") return depurar("debug:err", `${new Date().toISOString()} entrega fallida a ${ev.para}: ${ev.err}`, env);
   if (ev.id && (await env.KV.get(`visto:${ev.id}`))) return;
   if (ev.id) await env.KV.put(`visto:${ev.id}`, "1", { expirationTtl: 86400 });
   const de = ev.de, para = ev.para, p = ev.msg || {};
@@ -145,6 +148,8 @@ async function responder(num, env, primera = false) {
   let r;
   try { r = await claude(SYSTEM_PROMPT + ctxTxt, hist.slice(-HIST_MAX), env); }
   catch (e) { console.error(e); await depurar("debug:err", `${new Date().toISOString()} claude ${String(e).slice(0, 600)}`, env); return avisar(`⚠️ El asistente no pudo responder a +${num}. Revisa ese chat en WhatsApp Business.`, env, false); }
+  if (r.vacio) await depurar("debug:err", `${new Date().toISOString()} respuesta vacía para ${num}: ${r.vacio}`, env);
+  if (!r.respuesta) r.respuesta = "¡Hola! 👋 Gracias por escribir a Signo | Medicina Integral. Para ayudarte, ¿nos indicas el nombre del paciente, qué síntomas tiene y tu ubicación? 📍";
   if (await env.KV.get(`dr:${num}`)) return;                          // el Dr. contestó mientras la IA pensaba
   if (r.respuesta) { await enviar(num, r.respuesta, env); await guardar(num, { role: "assistant", content: r.respuesta }, env); }
   const ultimo = hist.filter((x) => x.role === "user").slice(-1)[0]?.content || "";
@@ -164,14 +169,23 @@ async function claude(system, messages, env) {
   // la clave se limpia de espacios/comillas; se envía como «Authorization: Bearer» (forma actual, sirve para claves sk-ant-usr)
   // y, si la rechaza, se reintenta con «x-api-key» (forma antigua)
   const key = String(env.ANTHROPIC_API_KEY || "").replace(/["'\s]/g, "");
-  const body = JSON.stringify({ model: env.MODEL, max_tokens: 600, system, messages: msgs });
+  const body = JSON.stringify({ model: env.MODEL, max_tokens: 1200, system, messages: msgs });
   const base = { "anthropic-version": "2023-06-01", "content-type": "application/json" };
   let res = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { ...base, authorization: `Bearer ${key}` }, body });
   if (res.status === 401) res = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { ...base, "x-api-key": key }, body });
   if (!res.ok) throw new Error(`Claude ${res.status}: ${await res.text()}`);
-  const out = ((await res.json()).content || []).map((c) => c.text || "").join("").trim();
-  try { const j = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1)); return { respuesta: String(j.respuesta || ""), aviso: String(j.aviso || "") }; }
-  catch { return { respuesta: out, aviso: "" }; }
+  const data = await res.json();
+  const out = (data.content || []).map((c) => c.text || "").join("").trim();
+  let r;
+  try { const j = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1)); r = { respuesta: String(j.respuesta || "").trim(), aviso: String(j.aviso || "").trim() }; }
+  catch {
+    // JSON cortado o mal formado: se rescata solo el texto para el paciente; nunca se envía código
+    const m = out.match(/"respuesta"\s*:\s*"((?:[^"\\]|\\.)*)/), a = out.match(/"aviso"\s*:\s*"((?:[^"\\]|\\.)*)/);
+    const des = (t) => t.replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+    r = m ? { respuesta: des(m[1]).trim(), aviso: a ? des(a[1]).trim() : "" } : (out.startsWith("{") ? { respuesta: "", aviso: "" } : { respuesta: out, aviso: "" });
+  }
+  if (!r.respuesta && !r.aviso) r.vacio = `stop=${data.stop_reason} raw=${out.slice(0, 200)}`;
+  return r;
 }
 
 /* ---------- órdenes del Dr. desde su número personal ----------
