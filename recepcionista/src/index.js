@@ -42,7 +42,7 @@ export default {
 };
 
 function conf(e) {
-  return { DOCTOR_NUMBER: "593993794058", SIGNO_NUMBER: "593968418680", ESPERA_MIN: "1", MODEL: "claude-haiku-5-5", AVISO_TEMPLATE: "aviso_medico", MESSAGING_PROFILE_ID: "4001a291-fd7f-4c63-a24e-483dae3bce41", ...e };
+  return { DOCTOR_NUMBER: "593993794058", SIGNO_NUMBER: "593968418680", ESPERA_MIN: "1", MODEL: "claude-haiku-5-5", AVISO_TEMPLATE: "aviso_medico", MESSAGING_PROFILE_ID: "4001a291-fd7f-4c63-a24e-483dae3bce41", ...e, ANTHROPIC_API_KEY: e.ANTHROPIC_API_KEY || e.ANTROPIC_API_KEY };
 }
 
 /* ---------- eventos de Telnyx ---------- */
