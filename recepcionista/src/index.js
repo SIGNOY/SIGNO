@@ -22,6 +22,11 @@ export default {
           try { const r = await claude("Responde solo: ok", [{ role: "user", content: "hola" }], env); return new Response("Claude OK: " + JSON.stringify(r).slice(0, 100)); }
           catch (e) { const k = String(env.ANTHROPIC_API_KEY || ""); return new Response("Claude ERROR: " + String(e).slice(0, 300) + `\nclave: largo ${k.length}, empieza ${JSON.stringify(k.slice(0, 14))}, espacios ${/\s/.test(k)}, otras variables: ${Object.keys(env0).filter((x) => /key|clave|api/i.test(x)).join(",")}`); }
         }
+        const sim = u.searchParams.get("simular");
+        if (sim) {   // muestra lo que respondería el bot a ese chat, sin enviarlo
+          try { const hist = JSON.parse((await env.KV.get(`hist:${sim}`)) || "[]"); const r = await claude(SYSTEM_PROMPT + "\n\nDATOS DEL CHAT\n- prueba", hist.slice(-HIST_MAX), env); return new Response(JSON.stringify(r, null, 1)); }
+          catch (e) { return new Response("ERROR " + String(e && e.stack || e).slice(0, 800)); }
+        }
         const nq = u.searchParams.get("num");
         if (nq) return new Response(JSON.stringify({ dr: await env.KV.get(`dr:${nq}`), bot: await env.KV.get(`bot:${nq}`), hist: JSON.parse((await env.KV.get(`hist:${nq}`)) || "[]").map((x) => x.role + ": " + x.content.slice(0, 80)) }, null, 1), { headers: { "content-type": "application/json; charset=utf-8" } });
         const out = { resumen: JSON.parse((await env.KV.get("debug:res")) || "[]"), ultimos: JSON.parse((await env.KV.get("debug:last")) || "[]"), errores: JSON.parse((await env.KV.get("debug:err")) || "[]"), cron: await env.KV.get("debug:cron"), pendientes: await env.KV.get("pendientes") };
@@ -35,12 +40,12 @@ export default {
     const raw = await req.text();
     ctx.waitUntil(depurar("debug:last", raw.slice(0, 1500), env));
     let body; try { body = JSON.parse(raw); } catch { return new Response("", { status: 200 }); }
-    ctx.waitUntil(evento(body, env).catch((e) => console.error("error", e && e.stack || e)));
+    ctx.waitUntil(evento(body, env).catch((e) => depurar("debug:err", `${new Date().toISOString()} evento ${String(e && e.stack || e).slice(0, 600)}`, env)));
     ctx.waitUntil(revisarPendientes(env).catch(() => 0));   // respaldo por si el reloj (cron) no corre
     return new Response("", { status: 200 });
   },
   // cada minuto: responde a los pacientes que llevan esperando más de ESPERA_MIN sin respuesta del Dr.
-  async scheduled(_ev, env0, ctx) { const env = conf(env0); ctx.waitUntil(env.KV.get("debug:cron").then((v) => (!v || Date.now() - Number(v) > 600000) ? env.KV.put("debug:cron", String(Date.now()), { expirationTtl: 86400 }) : 0)); ctx.waitUntil(revisarPendientes(env)); },
+  async scheduled(_ev, env0, ctx) { const env = conf(env0); ctx.waitUntil(Promise.resolve()); ctx.waitUntil(env.KV.get("debug:cron").then((v) => (!v || Date.now() - Number(v) > 600000) ? env.KV.put("debug:cron", String(Date.now()), { expirationTtl: 86400 }) : 0)); ctx.waitUntil(revisarPendientes(env).catch((e) => depurar("debug:err", `${new Date().toISOString()} cron ${String(e && e.stack || e).slice(0, 600)}`, env))); },
 };
 
 function conf(e) {
