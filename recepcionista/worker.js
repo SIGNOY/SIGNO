@@ -60,7 +60,7 @@ export default {
       if (env.WEBHOOK_KEY && u.searchParams.get("k") === env.WEBHOOK_KEY && u.searchParams.has("debug")) {
         if (u.searchParams.has("probar")) {   // prueba la clave de Claude sin escribir a nadie
           try { const r = await claude("Responde solo: ok", [{ role: "user", content: "hola" }], env); return new Response("Claude OK: " + JSON.stringify(r).slice(0, 100)); }
-          catch (e) { return new Response("Claude ERROR: " + String(e).slice(0, 300)); }
+          catch (e) { const k = String(env.ANTHROPIC_API_KEY || ""); return new Response("Claude ERROR: " + String(e).slice(0, 300) + `\nclave: largo ${k.length}, empieza ${JSON.stringify(k.slice(0, 14))}, espacios ${/\s/.test(k)}, otras variables: ${Object.keys(env0).filter((x) => /key|clave|api/i.test(x)).join(",")}`); }
         }
         const out = { ultimos: JSON.parse((await env.KV.get("debug:last")) || "[]"), errores: JSON.parse((await env.KV.get("debug:err")) || "[]"), cron: await env.KV.get("debug:cron"), pendientes: await env.KV.get("pendientes") };
         return new Response(JSON.stringify(out, null, 1), { headers: { "content-type": "application/json; charset=utf-8" } });
