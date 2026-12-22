@@ -62,7 +62,9 @@ export default {
           try { const r = await claude("Responde solo: ok", [{ role: "user", content: "hola" }], env); return new Response("Claude OK: " + JSON.stringify(r).slice(0, 100)); }
           catch (e) { const k = String(env.ANTHROPIC_API_KEY || ""); return new Response("Claude ERROR: " + String(e).slice(0, 300) + `\nclave: largo ${k.length}, empieza ${JSON.stringify(k.slice(0, 14))}, espacios ${/\s/.test(k)}, otras variables: ${Object.keys(env0).filter((x) => /key|clave|api/i.test(x)).join(",")}`); }
         }
-        const out = { ultimos: JSON.parse((await env.KV.get("debug:last")) || "[]"), errores: JSON.parse((await env.KV.get("debug:err")) || "[]"), cron: await env.KV.get("debug:cron"), pendientes: await env.KV.get("pendientes") };
+        const nq = u.searchParams.get("num");
+        if (nq) return new Response(JSON.stringify({ dr: await env.KV.get(`dr:${nq}`), bot: await env.KV.get(`bot:${nq}`), hist: JSON.parse((await env.KV.get(`hist:${nq}`)) || "[]").map((x) => x.role + ": " + x.content.slice(0, 80)) }, null, 1), { headers: { "content-type": "application/json; charset=utf-8" } });
+        const out = { resumen: JSON.parse((await env.KV.get("debug:res")) || "[]"), ultimos: JSON.parse((await env.KV.get("debug:last")) || "[]"), errores: JSON.parse((await env.KV.get("debug:err")) || "[]"), cron: await env.KV.get("debug:cron"), pendientes: await env.KV.get("pendientes") };
         return new Response(JSON.stringify(out, null, 1), { headers: { "content-type": "application/json; charset=utf-8" } });
       }
       return new Response("Signo recepcionista activa", { status: 200 });
@@ -90,8 +92,7 @@ function conf(e) {
 function normalizar(body) {
   const d = body.data || {}, p = d.payload || {}, et = String(d.event_type || ""), out = [];
   // Telnyx manda cada mensaje entrante dos veces (formato propio y formato Meta). Se usa solo el de Meta, que trae el nombre.
-  if (et === "message.received") return out;
-  if (et === "message.echo") {
+  if (et === "message.received" || et === "message.echo") {
     out.push({ tipo: et === "message.echo" ? "eco" : "entrante", id: p.foreign_id || p.wamid || p.id,
       de: dig(p.from?.phone_number || p.from), nombre: p.from?.name || p.contacts?.[0]?.profile?.name || "", para: dig((Array.isArray(p.to) ? p.to[0]?.phone_number : p.to?.phone_number) || p.to), msg: p });
     return out;
@@ -109,6 +110,7 @@ async function evento(body, env) {
 }
 
 async function unEvento(ev, env) {
+  await depurar("debug:res", `${new Date().toISOString().slice(11, 19)} ${ev.tipo} de=${ev.de || ""} para=${ev.para || ""} id=${String(ev.id || "").slice(-8)} «${textoDe(ev.msg || {}).slice(0, 30)}»`, env, 20);
   // Telnyx puede avisar el mismo mensaje por dos vías; la segunda espera unos segundos y se descarta si ya se atendió
   if (ev.tarde) await new Promise((r) => setTimeout(r, 4000));
   if (ev.id && (await env.KV.get(`visto:${ev.id}`))) return;
@@ -240,8 +242,8 @@ async function avisar(texto, env, alarma) {
 
 /* ---------- utilidades ---------- */
 // diagnóstico temporal: guarda los últimos 5 eventos/errores (se borran solos en 1 día)
-async function depurar(clave, txt, env) {
-  try { const a = JSON.parse((await env.KV.get(clave)) || "[]"); a.unshift(txt); await env.KV.put(clave, JSON.stringify(a.slice(0, 5)), { expirationTtl: 86400 }); } catch (e) {}
+async function depurar(clave, txt, env, max = 5) {
+  try { const a = JSON.parse((await env.KV.get(clave)) || "[]"); a.unshift(txt); await env.KV.put(clave, JSON.stringify(a.slice(0, max)), { expirationTtl: 86400 }); } catch (e) {}
 }
 async function guardar(num, m, env) {
   const h = JSON.parse((await env.KV.get(`hist:${num}`)) || "[]"); h.push(m);
