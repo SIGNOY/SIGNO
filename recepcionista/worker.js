@@ -58,6 +58,10 @@ export default {
     if (req.method === "GET") {
       const u = new URL(req.url);
       if (env.WEBHOOK_KEY && u.searchParams.get("k") === env.WEBHOOK_KEY && u.searchParams.has("debug")) {
+        if (u.searchParams.has("probar")) {   // prueba la clave de Claude sin escribir a nadie
+          try { const r = await claude("Responde solo: ok", [{ role: "user", content: "hola" }], env); return new Response("Claude OK: " + JSON.stringify(r).slice(0, 100)); }
+          catch (e) { return new Response("Claude ERROR: " + String(e).slice(0, 300)); }
+        }
         const out = { ultimos: JSON.parse((await env.KV.get("debug:last")) || "[]"), errores: JSON.parse((await env.KV.get("debug:err")) || "[]"), cron: await env.KV.get("debug:cron"), pendientes: await env.KV.get("pendientes") };
         return new Response(JSON.stringify(out, null, 1), { headers: { "content-type": "application/json; charset=utf-8" } });
       }
