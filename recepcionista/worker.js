@@ -85,7 +85,9 @@ function conf(e) {
 // Convierte el aviso de Telnyx (formato propio «message.*» o formato Meta «whatsapp.messages») en una lista simple
 function normalizar(body) {
   const d = body.data || {}, p = d.payload || {}, et = String(d.event_type || ""), out = [];
-  if (et === "message.received" || et === "message.echo") {
+  // Telnyx manda cada mensaje entrante dos veces (formato propio y formato Meta). Se usa solo el de Meta, que trae el nombre.
+  if (et === "message.received") return out;
+  if (et === "message.echo") {
     out.push({ tipo: et === "message.echo" ? "eco" : "entrante", id: p.foreign_id || p.wamid || p.id,
       de: dig(p.from?.phone_number || p.from), nombre: p.from?.name || p.contacts?.[0]?.profile?.name || "", para: dig((Array.isArray(p.to) ? p.to[0]?.phone_number : p.to?.phone_number) || p.to), msg: p });
     return out;
