@@ -190,11 +190,13 @@ async function claude(system, messages, env) {
   const msgs = [];
   for (const x of messages) { if (!msgs.length && x.role !== "user") continue; if (msgs.length && msgs[msgs.length - 1].role === x.role) msgs[msgs.length - 1].content += "\n" + x.content; else msgs.push({ ...x }); }
   if (!msgs.length) return { respuesta: "", aviso: "" };
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: env.MODEL, max_tokens: 600, system, messages: msgs }),
-  });
+  // la clave se limpia de espacios/comillas; se envía como «Authorization: Bearer» (forma actual, sirve para claves sk-ant-usr)
+  // y, si la rechaza, se reintenta con «x-api-key» (forma antigua)
+  const key = String(env.ANTHROPIC_API_KEY || "").replace(/["'\s]/g, "");
+  const body = JSON.stringify({ model: env.MODEL, max_tokens: 600, system, messages: msgs });
+  const base = { "anthropic-version": "2023-06-01", "content-type": "application/json" };
+  let res = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { ...base, authorization: `Bearer ${key}` }, body });
+  if (res.status === 401) res = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { ...base, "x-api-key": key }, body });
   if (!res.ok) throw new Error(`Claude ${res.status}: ${await res.text()}`);
   const out = ((await res.json()).content || []).map((c) => c.text || "").join("").trim();
   try { const j = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1)); return { respuesta: String(j.respuesta || ""), aviso: String(j.aviso || "") }; }
