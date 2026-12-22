@@ -81,7 +81,7 @@ export default {
     const url = new URL(req.url);
     if (env.WEBHOOK_KEY && url.searchParams.get("k") !== env.WEBHOOK_KEY) return new Response("", { status: 401 });
     const raw = await req.text();
-    ctx.waitUntil(depurar("debug:last", raw.slice(0, 1500), env));
+    // (diagnóstico de cada aviso desactivado: gastaba el límite diario gratuito de escrituras de Cloudflare)
     let body; try { body = JSON.parse(raw); } catch { return new Response("", { status: 200 }); }
     ctx.waitUntil(evento(body, env).catch((e) => depurar("debug:err", `${new Date().toISOString()} evento ${String(e && e.stack || e).slice(0, 600)}`, env)));
     ctx.waitUntil(revisarPendientes(env).catch(() => 0));   // respaldo por si el reloj (cron) no corre
